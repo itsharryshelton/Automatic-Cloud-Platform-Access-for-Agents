@@ -63,6 +63,14 @@ Start a new session afterwards. The plugin gives you:
 
 You still run the scripts once per customer (sections 1-3); the plugin doesn't sign in to anything.
 
+Install it at **user** scope (the default) so the guard covers every folder. A project or local install only protects that one project.
+
+### Why it isn't in Anthropic's plugin directory
+
+Anthropic's plugin directory only accepts hooks and scripts from Verified organizations. This plugin is mostly hooks (the guard and the session instructions) and scripts (the hook code and the setup scripts), so with those removed there would be nothing left to enforce anything. It's only available from this repo's own marketplace, using the commands above.
+
+Installing from a GitHub marketplace means you're trusting this repo's code to run on your machine, so read the hooks in [plugin/hooks/](plugin/hooks/) before you install, as you would any script.
+
 ### Moving from a manual install
 
 If you copied the guard into `%USERPROFILE%\.claude\hooks\` and registered it in `settings.json` before:

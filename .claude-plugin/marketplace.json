@@ -1,0 +1,18 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "automatic-cloud-platform-access",
+  "description": "Per-folder cloud credentials and a cloud-write guard for Claude Code on Windows.",
+  "owner": {
+    "name": "Harry Shelton",
+    "url": "https://github.com/itsharryshelton"
+  },
+  "plugins": [
+    {
+      "name": "cloud-access",
+      "source": "./plugin",
+      "description": "Loads per-folder Azure, Cloudflare and gh credential instructions for agents, and guards cloud changes that belong in a pipeline.",
+      "license": "Apache-2.0",
+      "category": "security"
+    }
+  ]
+}

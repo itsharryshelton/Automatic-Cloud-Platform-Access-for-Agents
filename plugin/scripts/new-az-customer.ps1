@@ -57,6 +57,7 @@ param(
     [switch]$Force,             # replace an existing marker that has different values
     [switch]$NoProfileInstall,  # don't add the hook to your PowerShell profile(s)
     [switch]$NoAgentRule,       # don't write the Claude Code rule (~\.claude\rules\azure-customer-credentials.md)
+    [switch]$AgentRule,         # write the rule even when the cloud-access plugin provides it
 
     # Limit agent changes in this folder to one resource group: az defaults to it, and the
     # cloud-write guard blocks changes naming another group. Soft limit - Azure RBAC decides
@@ -76,6 +77,30 @@ $TenantId       = $TenantId.ToLowerInvariant()
 $SubscriptionId = $SubscriptionId.ToLowerInvariant()
 
 function Write-Step([string]$Message) { Write-Host "  * $Message" }
+
+# The cloud-access Claude Code plugin loads the agent rules itself at session start, so a rule file
+# would only duplicate them. Returns the plugin id when it is installed for the user and not
+# disabled in user settings, else $null. Read-only; any problem reading the files means "not found".
+function Get-CloudAccessPlugin {
+    $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
+    $enabled = $null
+    try {
+        $s = Get-Content -LiteralPath (Join-Path $claudeDir 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($s.PSObject.Properties['enabledPlugins']) { $enabled = $s.enabledPlugins }
+    } catch { }
+    try {
+        $data = Get-Content -LiteralPath (Join-Path $claudeDir 'plugins\installed_plugins.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        foreach ($p in $data.plugins.PSObject.Properties) {
+            if ($p.Name -notlike 'cloud-access@*') { continue }
+            # A project-scoped install only covers one project, and the rule is global, so it doesn't count.
+            $userScope = @($p.Value | Where-Object { -not $_.PSObject.Properties['scope'] -or $_.scope -eq 'user' })
+            if ($userScope.Count -eq 0) { continue }
+            if ($enabled -and $enabled.PSObject.Properties[$p.Name] -and $enabled.($p.Name) -eq $false) { continue }
+            return $p.Name
+        }
+    } catch { }
+    return $null
+}
 
 # Native commands don't honour $ErrorActionPreference - check exit codes explicitly.
 function Invoke-Az {
@@ -369,8 +394,15 @@ This points `az` at the customer's own login (`AZURE_CONFIG_DIR`), sets `ARM_TEN
 - If `.azcustomer.json` has a `resourceGroup`, change only resources in that resource group. `az` defaults to it (`AZURE_DEFAULTS_GROUP`), but pass `-g`/`--resource-group` explicitly on every change. The PreToolUse hook blocks changes that name another resource group, and creating or deleting resource groups. Reading other resource groups is fine.
 - Don't edit `.azcustomer.json` or anything under `{{PROFILEROOT}}`.
 '@
-if (-not $NoAgentRule) {
-    $ruleFile = Join-Path $HOME '.claude\rules\azure-customer-credentials.md'
+$ruleFile   = Join-Path $HOME '.claude\rules\azure-customer-credentials.md'
+$rulePlugin = if ($NoAgentRule -or $AgentRule) { $null } else { Get-CloudAccessPlugin }
+if ($rulePlugin) {
+    Write-Step "agent rule: not written, the $rulePlugin plugin loads it at session start (-AgentRule to write it anyway)"
+    if (Test-Path -LiteralPath $ruleFile) {
+        Write-Step "$ruleFile is left over from before the plugin and duplicates it - you can delete it"
+    }
+}
+elseif (-not $NoAgentRule) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Path $ruleFile -Parent) | Out-Null
     $agentRule.Replace('{{WORKROOT}}', $WorkRoot).Replace('{{SCRIPT}}', $PSCommandPath).
         Replace('{{HOOK}}', ($hookFile -replace "'", "''")).Replace('{{PROFILEROOT}}', $ProfileRoot) |

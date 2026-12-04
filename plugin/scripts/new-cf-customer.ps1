@@ -63,6 +63,7 @@ param(
     [switch]$Force,             # replace an existing marker that has a different account
     [switch]$NoProfileInstall,  # don't add the hook to your PowerShell profile(s)
     [switch]$NoAgentRule,       # don't write the Claude Code rule (~\.claude\rules\cloudflare-customer-credentials.md)
+    [switch]$AgentRule,         # write the rule even when the cloud-access plugin provides it
 
     [string]$GitRoot     = $(if ($env:CF_GIT_ROOT)     { $env:CF_GIT_ROOT }     else { 'D:\Git' }),
     [string]$ProfileRoot = $(if ($env:CF_PROFILE_ROOT) { $env:CF_PROFILE_ROOT } else { Join-Path $HOME '.cloudflare-profiles' })
@@ -75,6 +76,30 @@ $MarkerName = '.cfcustomer.json'
 $AccountId  = $AccountId.ToLowerInvariant()
 
 function Write-Step([string]$Message) { Write-Host "  * $Message" }
+
+# The cloud-access Claude Code plugin loads the agent rules itself at session start, so a rule file
+# would only duplicate them. Returns the plugin id when it is installed for the user and not
+# disabled in user settings, else $null. Read-only; any problem reading the files means "not found".
+function Get-CloudAccessPlugin {
+    $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
+    $enabled = $null
+    try {
+        $s = Get-Content -LiteralPath (Join-Path $claudeDir 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($s.PSObject.Properties['enabledPlugins']) { $enabled = $s.enabledPlugins }
+    } catch { }
+    try {
+        $data = Get-Content -LiteralPath (Join-Path $claudeDir 'plugins\installed_plugins.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        foreach ($p in $data.plugins.PSObject.Properties) {
+            if ($p.Name -notlike 'cloud-access@*') { continue }
+            # A project-scoped install only covers one project, and the rule is global, so it doesn't count.
+            $userScope = @($p.Value | Where-Object { -not $_.PSObject.Properties['scope'] -or $_.scope -eq 'user' })
+            if ($userScope.Count -eq 0) { continue }
+            if ($enabled -and $enabled.PSObject.Properties[$p.Name] -and $enabled.($p.Name) -eq $false) { continue }
+            return $p.Name
+        }
+    } catch { }
+    return $null
+}
 
 # Run a native command for its exit code only, swallowing stderr (5.1-safe under EAP Stop).
 function Test-Native {
@@ -167,6 +192,7 @@ if ($includes.Ok) {
     foreach ($line in @($includes.Out)) {
         if ("$line" -match '^includeif\.gitdir(?:/i)?:(.+?)\.path\s+(.+)$') {
             $root = $Matches[1] -replace '\\', '/'
+            if ($root.StartsWith('~/')) { $root = ($HOME -replace '\\', '/').TrimEnd('/') + $root.Substring(1) }
             if (-not $root.EndsWith('/')) { $root += '/' }
             if ((($target -replace '\\', '/') + '/').StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
                 $identity = "$($Matches[2]) (repos under $root)"
@@ -524,8 +550,15 @@ This sets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` to the customer's r
 - Don't edit `.cfcustomer.json` or anything under `{{PROFILEROOT}}`. If the prefix warns or a token is rejected, tell the user to re-run `{{SCRIPT}}`.
 - If any result shows an account other than the `accountId` in `.cfcustomer.json`, stop and tell the user.
 '@
-if (-not $NoAgentRule) {
-    $ruleFile = Join-Path $HOME '.claude\rules\cloudflare-customer-credentials.md'
+$ruleFile   = Join-Path $HOME '.claude\rules\cloudflare-customer-credentials.md'
+$rulePlugin = if ($NoAgentRule -or $AgentRule) { $null } else { Get-CloudAccessPlugin }
+if ($rulePlugin) {
+    Write-Step "agent rule: not written, the $rulePlugin plugin loads it at session start (-AgentRule to write it anyway)"
+    if (Test-Path -LiteralPath $ruleFile) {
+        Write-Step "$ruleFile is left over from before the plugin and duplicates it - you can delete it"
+    }
+}
+elseif (-not $NoAgentRule) {
     New-Item -ItemType Directory -Force -Path (Split-Path -Path $ruleFile -Parent) | Out-Null
     $agentRule.Replace('{{GITROOT}}', $GitRoot).Replace('{{SCRIPT}}', $PSCommandPath).
         Replace('{{HOOK}}', ($hookFile -replace "'", "''")).Replace('{{PROFILEROOT}}', $ProfileRoot) |

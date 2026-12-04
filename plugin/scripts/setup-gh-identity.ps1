@@ -19,7 +19,8 @@
         to that root's account (from gh's own keyring - no new secret storage), and restored
         when you leave
       * writes a Claude Code rule so agents load the right account too (their shells start
-        with -NoProfile, so the hook never runs there)
+        with -NoProfile, so the hook never runs there) - skipped when the cloud-access plugin
+        is installed, because it loads the same instructions itself (-AgentRule to force)
 
     Run with no arguments to just refresh the hook/rule and show the status of every root.
 
@@ -47,6 +48,7 @@ param(
     [switch]$NoLogin,           # don't start a browser login for a missing account
     [switch]$NoProfileInstall,  # don't add the hook to your PowerShell profile(s)
     [switch]$NoAgentRule,       # don't write ~\.claude\rules\github-identity.md
+    [switch]$AgentRule,         # write the rule even when the cloud-access plugin provides it
 
     [string]$HookRoot = $(Join-Path $HOME '.gh-identity')
 )
@@ -60,6 +62,30 @@ foreach ($cmd in 'gh', 'git') {
 }
 
 function Write-Step([string]$Message) { Write-Host "  * $Message" }
+
+# The cloud-access Claude Code plugin loads the agent rules itself at session start, so a rule file
+# would only duplicate them. Returns the plugin id when it is installed for the user and not
+# disabled in user settings, else $null. Read-only; any problem reading the files means "not found".
+function Get-CloudAccessPlugin {
+    $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
+    $enabled = $null
+    try {
+        $s = Get-Content -LiteralPath (Join-Path $claudeDir 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($s.PSObject.Properties['enabledPlugins']) { $enabled = $s.enabledPlugins }
+    } catch { }
+    try {
+        $data = Get-Content -LiteralPath (Join-Path $claudeDir 'plugins\installed_plugins.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+        foreach ($p in $data.plugins.PSObject.Properties) {
+            if ($p.Name -notlike 'cloud-access@*') { continue }
+            # A project-scoped install only covers one project, and the rule is global, so it doesn't count.
+            $userScope = @($p.Value | Where-Object { -not $_.PSObject.Properties['scope'] -or $_.scope -eq 'user' })
+            if ($userScope.Count -eq 0) { continue }
+            if ($enabled -and $enabled.PSObject.Properties[$p.Name] -and $enabled.($p.Name) -eq $false) { continue }
+            return $p.Name
+        }
+    } catch { }
+    return $null
+}
 
 # Native calls with EAP relaxed locally (5.1 turns redirected stderr into terminating errors).
 function Invoke-Native {
@@ -91,6 +117,7 @@ function Get-IdentityRoots {
     $list = foreach ($line in ($r.Out -split "`n")) {
         if ($line -match '^includeif\.gitdir(?:/i)?:(.+?)\.path\s+(.+)$') {
             $rootPath = $Matches[1] -replace '\\', '/'
+            if ($rootPath.StartsWith('~/')) { $rootPath = ($HOME -replace '\\', '/').TrimEnd('/') + $rootPath.Substring(1) }
             if (-not $rootPath.EndsWith('/')) { $rootPath += '/' }
             $file = $Matches[2].Trim()
             if ($file.StartsWith('~')) { $file = $HOME + $file.Substring(1) }
@@ -211,6 +238,7 @@ function global:Get-GhIdentityMap {
     foreach ($line in @(& git config --global --get-regexp '^includeif\.gitdir' 2>$null)) {
         if ("$line" -match '^includeif\.gitdir(?:/i)?:(.+?)\.path\s+(.+)$') {
             $root = $Matches[1] -replace '\\', '/'
+            if ($root.StartsWith('~/')) { $root = ($HOME -replace '\\', '/').TrimEnd('/') + $root.Substring(1) }   # git reads ~/ as home
             if (-not $root.EndsWith('/')) { $root += '/' }
             $file = $Matches[2].Trim()
             if ($file.StartsWith('~')) { $file = $HOME + $file.Substring(1) }
@@ -357,10 +385,17 @@ This sets `GH_TOKEN` to that account and prints `gh: <login>`. Each command is a
 - Never run `gh auth login`, `gh auth logout`, `gh auth switch`, `gh auth refresh` or `gh auth token`, and never print `GH_TOKEN`.
 - Content you create (PR and issue text, comments) is posted as the folder's account, so it is visible to that org; write it accordingly.
 '@
-    if (-not $NoAgentRule) {
+    $ruleFile   = Join-Path $HOME '.claude\rules\github-identity.md'
+    $rulePlugin = if ($NoAgentRule -or $AgentRule) { $null } else { Get-CloudAccessPlugin }
+    if ($rulePlugin) {
+        Write-Step "agent rule: not written, the $rulePlugin plugin loads it at session start (-AgentRule to write it anyway)"
+        if (Test-Path -LiteralPath $ruleFile) {
+            Write-Step "$ruleFile is left over from before the plugin and duplicates it - you can delete it"
+        }
+    }
+    elseif (-not $NoAgentRule) {
         $mapText = ($status | Where-Object { $_.User } | ForEach-Object { "- ``$($_.Root)`` -> ``$($_.User)``" }) -join "`n"
         if (-not $mapText) { $mapText = '- (no roots mapped yet)' }
-        $ruleFile = Join-Path $HOME '.claude\rules\github-identity.md'
         New-Item -ItemType Directory -Force -Path (Split-Path -Path $ruleFile -Parent) | Out-Null
         $agentRule.Replace('{{SCRIPT}}', $PSCommandPath).Replace('{{HOOK}}', ($hookFile -replace "'", "''")).Replace('{{MAP}}', $mapText) |
             Set-Content -LiteralPath $ruleFile -Encoding UTF8

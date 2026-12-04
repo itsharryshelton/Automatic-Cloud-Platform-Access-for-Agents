@@ -1,0 +1,13 @@
+{
+  "name": "cloud-access",
+  "displayName": "Cloud Access for Agents",
+  "description": "Per-folder Azure, Cloudflare and GitHub CLI credentials for agents on Windows: loads the folder's credential instructions at session start, and a guard hook blocks or prompts on cloud changes that belong in a pipeline.",
+  "author": {
+    "name": "Harry Shelton",
+    "url": "https://github.com/itsharryshelton"
+  },
+  "homepage": "https://github.com/itsharryshelton/Automatic-Cloud-Platform-Access-for-Agents",
+  "repository": "https://github.com/itsharryshelton/Automatic-Cloud-Platform-Access-for-Agents",
+  "license": "Apache-2.0",
+  "keywords": ["azure", "cloudflare", "github", "credentials", "terraform", "guard", "windows"]
+}
